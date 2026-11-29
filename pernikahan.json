@@ -45,6 +45,11 @@
       "id": "1757cddd-d990-49a6-a548-c14acbdd9901",
       "name": "Seserahan",
       "amount": 2000000
+    },
+    {
+      "id": "43b79829-1800-4609-9dbd-a8f019bc95fe",
+      "name": "Mahar",
+      "amount": 2500000
     }
   ],
   "expenses": [],
