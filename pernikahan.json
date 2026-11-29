@@ -50,6 +50,11 @@
       "id": "43b79829-1800-4609-9dbd-a8f019bc95fe",
       "name": "Mahar",
       "amount": 2500000
+    },
+    {
+      "id": "219f7d1e-0f37-44db-b295-366fe3c97012",
+      "name": "Administrasi KUA",
+      "amount": 10000000
     }
   ],
   "expenses": [],
