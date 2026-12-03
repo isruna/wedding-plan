@@ -382,7 +382,7 @@
     </div>
     <nav id="nav"></nav>
     <div class="side-note">
-      Klik langsung sel tabel untuk mengedit. Data otomatis disinkronkan tiap 25 detik &amp; saat kembali ke tab ini.
+      Sumber data tunggal: <strong>pernikahan.json</strong>. Atur token di ⚙ GitHub agar perubahan tersimpan lintas perangkat.
     </div>
   </aside>
 
@@ -396,7 +396,7 @@
         </div>
       </div>
       <div class="actions">
-        <button type="button" class="btn" id="syncButton" title="Ambil data terbaru dari GitHub">↻ Sinkronkan</button>
+        <button type="button" class="btn" id="syncButton" title="Ambil data terbaru dari pernikahan.json / GitHub">↻ Sinkronkan</button>
         <button type="button" class="btn" id="clearCacheButton" title="Hapus cache browser & muat ulang tampilan terbaru">🧹 Hapus Cache</button>
         <button type="button" class="btn" id="githubButton">⚙ GitHub</button>
       </div>
@@ -413,7 +413,7 @@
       <div class="field"><label>Nama repository</label><input name="repo" required placeholder="contoh: wedding-planner"></div>
       <div class="field"><label>Path file JSON</label><input name="path" value="pernikahan.json" required></div>
       <div class="field"><label>Personal Access Token</label><input name="token" type="password" required autocomplete="off" placeholder="github_pat_..."></div>
-      <div class="muted" style="font-size:12px">Gunakan fine-grained token dengan akses <strong>Contents: Read and write</strong> ke repository ini. Untuk perangkat lain/pasangan, gunakan tombol <strong>Salin Link Sync</strong> di bawah agar langsung terhubung.</div>
+      <div class="muted" style="font-size:12px">Gunakan fine-grained token dengan akses <strong>Contents: Read and write</strong>. Tanpa token, halaman tetap bisa membaca <code>pernikahan.json</code> (mode baca-saja). Pakai <strong>Salin Link Sync</strong> untuk menghubungkan HP/pasangan tanpa mengetik ulang.</div>
     </div>
     <div class="dialog-actions" style="justify-content:space-between;flex-wrap:wrap">
       <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -443,7 +443,7 @@
 <script>
 "use strict";
 
-const APP_VERSION = "2026-11-16-v8-autosync";
+const APP_VERSION = "2026-11-16-v9-single-source";
 const VERSION_KEY = "wedding-planner-version";
 const CONFIG_KEY = "wedding-planner-config-v1";
 const CACHE_KEY = "wedding-planner-data-v1";
@@ -532,7 +532,7 @@ function base64ToText(content) {
   return new TextDecoder().decode(bytes);
 }
 
-// Import konfigurasi otomatis dari link #sync=... (untuk perangkat kedua / HP)
+// Import konfigurasi otomatis dari link #sync=...
 if (location.hash.startsWith("#sync=")) {
   try {
     let b64 = location.hash.slice(6).replace(/-/g, "+").replace(/_/g, "/");
@@ -680,7 +680,9 @@ let saveTimer = null;
 let isSaving = false;
 let saveQueued = false;
 let lastRemoteSha = null;
+let lastStaticHash = "";
 let lastSyncAt = 0;
+let hasUnsavedLocalEdits = false;
 
 const fields = {
   budget: [
@@ -1288,17 +1290,15 @@ function openConfig() {
 document.getElementById("githubButton").addEventListener("click",openConfig);
 document.getElementById("cancelConfig").addEventListener("click",()=>document.getElementById("configDialog").close());
 document.getElementById("syncButton").addEventListener("click",async ()=>{
-  if (config.owner && config.repo && config.token) {
-    await clearBrowserCaches(true);
-  }
+  hasUnsavedLocalEdits = false;
+  await clearBrowserCaches(true);
   await loadData();
   toast("Sinkronisasi selesai");
 });
 
 document.getElementById("clearCacheButton").addEventListener("click",async ()=>{
-  const hasGitHub = Boolean(config.owner && config.repo && config.token);
-  if (!hasGitHub) {
-    if (!confirm("Anda sedang dalam mode lokal (belum terhubung ke GitHub). Menghapus cache akan mereset data lokal. Lanjutkan?")) return;
+  if (hasUnsavedLocalEdits && !config.token) {
+    if (!confirm("Ada perubahan lokal yang belum tersimpan ke GitHub. Hapus cache dan muat ulang dari pernikahan.json?")) return;
   }
   await clearBrowserCaches(true);
   localStorage.removeItem(VERSION_KEY);
@@ -1350,6 +1350,7 @@ document.getElementById("configForm").addEventListener("submit",async e=>{
   };
   localStorage.setItem(CONFIG_KEY,JSON.stringify(config));
   document.getElementById("configDialog").close();
+  hasUnsavedLocalEdits = false;
   await clearBrowserCaches(true);
   await loadData();
 });
@@ -1377,6 +1378,31 @@ async function apiRequest(method,body,signal) {
   }
   return result;
 }
+
+// Membaca langsung ./pernikahan.json dari repo GitHub Pages (tanpa token, mode baca-saja)
+async function fetchStaticJson() {
+  if (location.protocol === "file:") return null;
+  const candidates = [
+    config.path || "pernikahan.json",
+    "pernikahan.json",
+    "data/pernikahan.json"
+  ].filter((v, i, a) => v && a.indexOf(v) === i);
+
+  for (const rel of candidates) {
+    const cleanRel = rel.replace(/^\/+/, "");
+    try {
+      const res = await fetch(`./${cleanRel}?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) continue;
+      const text = await res.text();
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object") {
+        return { parsed, text };
+      }
+    } catch {}
+  }
+  return null;
+}
+
 async function loadData() {
   config=readConfig();
   try {
@@ -1386,7 +1412,18 @@ async function loadData() {
   render();
 
   if(!config.owner||!config.repo||!config.token) {
-    showStatus("Mode lokal — klik GitHub untuk mengatur sinkronisasi","warn");
+    showStatus("Membaca pernikahan.json…","warn");
+    const staticRes = await fetchStaticJson();
+    if (staticRes) {
+      lastStaticHash = staticRes.text;
+      lastSyncAt = Date.now();
+      data = normalizeData(staticRes.parsed);
+      localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+      render();
+      showStatus("Mode baca-saja dari pernikahan.json — atur ⚙ GitHub untuk menyimpan edit","warn");
+    } else {
+      showStatus("Mode lokal — klik ⚙ GitHub untuk mengatur sinkronisasi","warn");
+    }
     return;
   }
 
@@ -1405,6 +1442,7 @@ async function loadData() {
     }
     lastRemoteSha = result.sha || null;
     lastSyncAt = Date.now();
+    hasUnsavedLocalEdits = false;
     data=normalizeData(JSON.parse(base64ToText(result.content)));
     localStorage.setItem(CACHE_KEY,JSON.stringify(data));
     render();
@@ -1417,10 +1455,12 @@ async function loadData() {
     clearTimeout(timer);
   }
 }
+
 async function saveToGitHub() {
   localStorage.setItem(CACHE_KEY,JSON.stringify(data));
   if(!config.owner||!config.repo||!config.token) {
-    showStatus("Tersimpan di browser saja — atur GitHub untuk sinkronisasi","warn");
+    hasUnsavedLocalEdits = true;
+    showStatus("Edit hanya tersimpan lokal — atur ⚙ GitHub agar tersimpan ke pernikahan.json","warn");
     return;
   }
   showStatus("Menyimpan ke GitHub…","warn");
@@ -1434,6 +1474,7 @@ async function saveToGitHub() {
     const putRes = await apiRequest("PUT",body);
     lastRemoteSha = putRes.content?.sha || null;
     lastSyncAt = Date.now();
+    hasUnsavedLocalEdits = false;
     const jam=new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
     showStatus(`Tersimpan & tersinkron (${jam})`,"ok");
   } catch(err) {
@@ -1447,10 +1488,24 @@ async function saveToGitHub() {
 }
 
 async function autoSyncCheck(force = false) {
-  if (!config.owner || !config.repo || !config.token) return;
   if (isSaving || saveTimer) return;
   if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.inlineId) return;
   if (!force && Date.now() - lastSyncAt < 15000) return;
+
+  // Mode baca-saja (tanpa token): tetap cek perubahan dari ./pernikahan.json selama belum ada edit lokal
+  if (!config.owner || !config.repo || !config.token) {
+    if (hasUnsavedLocalEdits) return;
+    const staticRes = await fetchStaticJson();
+    lastSyncAt = Date.now();
+    if (staticRes && staticRes.text !== lastStaticHash) {
+      lastStaticHash = staticRes.text;
+      data = normalizeData(staticRes.parsed);
+      localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+      render();
+      toast("Data diperbarui dari pernikahan.json");
+    }
+    return;
+  }
 
   try {
     const result = await apiRequest("GET");
@@ -1472,7 +1527,8 @@ async function autoSyncCheck(force = false) {
 function scheduleSave() {
   localStorage.setItem(CACHE_KEY, JSON.stringify(data));
   if (!config.owner || !config.repo || !config.token) {
-    showStatus("Tersimpan di browser saja — atur GitHub untuk sinkronisasi", "warn");
+    hasUnsavedLocalEdits = true;
+    showStatus("Edit hanya tersimpan lokal — atur ⚙ GitHub agar tersimpan ke pernikahan.json", "warn");
     return;
   }
   showStatus("Menyimpan perubahan…", "warn");
@@ -1502,8 +1558,12 @@ async function changeData(fn, debounce = false) {
     return;
   }
   localStorage.setItem(CACHE_KEY,JSON.stringify(data));
-  try { await saveToGitHub(); toast("Data tersimpan"); }
-  catch { toast("Tersimpan lokal; sinkronisasi GitHub gagal"); }
+  try {
+    await saveToGitHub();
+    if (config.token) toast("Data tersimpan");
+  } catch {
+    toast("Tersimpan lokal; sinkronisasi GitHub gagal");
+  }
 }
 
 function updateInlineField(key, id, field, value) {
