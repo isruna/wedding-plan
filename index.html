@@ -328,7 +328,7 @@
 
     /* DIALOG & TOAST */
     dialog {
-      width:min(520px,calc(100% - 24px));
+      width:min(540px,calc(100% - 24px));
       border:1px solid var(--line); background:var(--panel); color:var(--text);
       border-radius:16px; padding:24px; box-shadow:0 24px 60px rgba(36,42,36,.22);
     }
@@ -382,7 +382,7 @@
     </div>
     <nav id="nav"></nav>
     <div class="side-note">
-      Klik langsung sel tabel untuk mengedit angka atau teks. Perubahan otomatis tersimpan ke GitHub.
+      Klik langsung sel tabel untuk mengedit. Data otomatis disinkronkan tiap 25 detik &amp; saat kembali ke tab ini.
     </div>
   </aside>
 
@@ -413,10 +413,13 @@
       <div class="field"><label>Nama repository</label><input name="repo" required placeholder="contoh: wedding-planner"></div>
       <div class="field"><label>Path file JSON</label><input name="path" value="pernikahan.json" required></div>
       <div class="field"><label>Personal Access Token</label><input name="token" type="password" required autocomplete="off" placeholder="github_pat_..."></div>
-      <div class="muted" style="font-size:12px">Gunakan fine-grained token dengan akses <strong>Contents: Read and write</strong> ke repository ini. Token hanya disimpan di browser perangkat ini.</div>
+      <div class="muted" style="font-size:12px">Gunakan fine-grained token dengan akses <strong>Contents: Read and write</strong> ke repository ini. Untuk perangkat lain/pasangan, gunakan tombol <strong>Salin Link Sync</strong> di bawah agar langsung terhubung.</div>
     </div>
     <div class="dialog-actions" style="justify-content:space-between;flex-wrap:wrap">
-      <button type="button" class="btn small" id="exportButton">⬇ Backup JSON</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn small" id="exportButton">⬇ Backup JSON</button>
+        <button type="button" class="btn small" id="shareConfigButton" title="Salin link konfigurasi untuk HP / perangkat lain">🔗 Salin Link Sync</button>
+      </div>
       <div style="display:flex;gap:8px">
         <button type="button" class="btn" id="cancelConfig">Batal</button>
         <button type="submit" class="btn gold">Simpan &amp; Muat</button>
@@ -440,7 +443,7 @@
 <script>
 "use strict";
 
-const APP_VERSION = "2026-11-16-v7-sidebar-toggle";
+const APP_VERSION = "2026-11-16-v8-autosync";
 const VERSION_KEY = "wedding-planner-version";
 const CONFIG_KEY = "wedding-planner-config-v1";
 const CACHE_KEY = "wedding-planner-data-v1";
@@ -517,6 +520,37 @@ const ADMINISTRASI_PRESET = [
   ["Perjanjian Pranikah / Pisah Harta (Notaris)","Bersama","Pra & Pasca Nikah","Opsional: dibuat di notaris dan didaftarkan ke KUA atau Disdukcapil sebelum hari pernikahan."],
   ["Pembaruan Kartu Keluarga & KTP-el Baru","Bersama","Pra & Pasca Nikah","Setelah sah menikah, urus pemisahan/pembuatan KK baru dan ubah status di KTP-el."]
 ];
+
+function bytesToBase64(bytes) {
+  let binary="";
+  for(let i=0;i<bytes.length;i+=0x8000) binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
+  return btoa(binary);
+}
+function base64ToText(content) {
+  const binary=atob(content.replace(/\s/g,""));
+  const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+// Import konfigurasi otomatis dari link #sync=... (untuk perangkat kedua / HP)
+if (location.hash.startsWith("#sync=")) {
+  try {
+    let b64 = location.hash.slice(6).replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    const imported = JSON.parse(base64ToText(b64));
+    if (imported && imported.owner && imported.repo && imported.token) {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify({
+        owner: String(imported.owner).trim(),
+        repo: String(imported.repo).trim(),
+        path: String(imported.path || "pernikahan.json").trim(),
+        token: String(imported.token).trim()
+      }));
+    }
+  } catch (err) {
+    console.error("Invalid sync link:", err);
+  }
+  try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+}
 
 if (location.search.includes("v=")) {
   try { history.replaceState(null, "", location.pathname + location.hash); } catch {}
@@ -645,6 +679,8 @@ let administrasiFilter = "Semua";
 let saveTimer = null;
 let isSaving = false;
 let saveQueued = false;
+let lastRemoteSha = null;
+let lastSyncAt = 0;
 
 const fields = {
   budget: [
@@ -1281,6 +1317,28 @@ document.getElementById("exportButton").addEventListener("click",()=>{
   toast("Backup JSON diunduh");
 });
 
+document.getElementById("shareConfigButton").addEventListener("click",async ()=>{
+  const f=document.getElementById("configForm");
+  const owner=f.elements.owner.value.trim();
+  const repo=f.elements.repo.value.trim();
+  const path=f.elements.path.value.trim()||"pernikahan.json";
+  const token=f.elements.token.value.trim();
+  if(!owner||!repo||!token) {
+    alert("Isi Username, Nama repository, dan Token terlebih dahulu.");
+    return;
+  }
+  const payload=JSON.stringify({owner,repo,path,token});
+  const encoded=bytesToBase64(new TextEncoder().encode(payload))
+    .replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+  const shareUrl=`${location.origin}${location.pathname}#sync=${encoded}`;
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    toast("Link sync disalin! Kirim hanya ke perangkat pribadi / pasangan.");
+  } catch {
+    prompt("Salin link sync ini ke perangkat lain (jangan bagikan ke publik):", shareUrl);
+  }
+});
+
 document.getElementById("configForm").addEventListener("submit",async e=>{
   e.preventDefault();
   const f=e.currentTarget;
@@ -1296,16 +1354,6 @@ document.getElementById("configForm").addEventListener("submit",async e=>{
   await loadData();
 });
 
-function bytesToBase64(bytes) {
-  let binary="";
-  for(let i=0;i<bytes.length;i+=0x8000) binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
-  return btoa(binary);
-}
-function base64ToText(content) {
-  const binary=atob(content.replace(/\s/g,""));
-  const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
 function githubUrl() {
   const path=(config.path||"pernikahan.json").split("/").filter(Boolean).map(encodeURIComponent).join("/");
   return `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${path}`;
@@ -1355,11 +1403,13 @@ async function loadData() {
       await saveToGitHub();
       return;
     }
+    lastRemoteSha = result.sha || null;
+    lastSyncAt = Date.now();
     data=normalizeData(JSON.parse(base64ToText(result.content)));
     localStorage.setItem(CACHE_KEY,JSON.stringify(data));
     render();
     const jam=new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
-    showStatus(`Tersinkron dengan GitHub (${jam})`,"ok");
+    showStatus(`Tersinkron otomatis (${jam})`,"ok");
   } catch(err) {
     console.error("GitHub sync error:",err);
     showStatus(err.name==="AbortError"?"Koneksi timeout — periksa internet":`Gagal sinkron: ${err.message}`,"err");
@@ -1381,7 +1431,9 @@ async function saveToGitHub() {
     const content=bytesToBase64(new TextEncoder().encode(JSON.stringify(data,null,2)));
     const body={message:"Update wedding planner data",content};
     if(sha) body.sha=sha;
-    await apiRequest("PUT",body);
+    const putRes = await apiRequest("PUT",body);
+    lastRemoteSha = putRes.content?.sha || null;
+    lastSyncAt = Date.now();
     const jam=new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
     showStatus(`Tersimpan & tersinkron (${jam})`,"ok");
   } catch(err) {
@@ -1391,6 +1443,29 @@ async function saveToGitHub() {
       : `Tersimpan di browser; gagal ke GitHub: ${err.message}`;
     showStatus(msg,"err");
     throw err;
+  }
+}
+
+async function autoSyncCheck(force = false) {
+  if (!config.owner || !config.repo || !config.token) return;
+  if (isSaving || saveTimer) return;
+  if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.inlineId) return;
+  if (!force && Date.now() - lastSyncAt < 15000) return;
+
+  try {
+    const result = await apiRequest("GET");
+    lastSyncAt = Date.now();
+    if (result.sha && result.sha !== lastRemoteSha) {
+      lastRemoteSha = result.sha;
+      data = normalizeData(JSON.parse(base64ToText(result.content)));
+      localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+      render();
+      const jam = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+      showStatus(`Diperbarui otomatis (${jam})`, "ok");
+      toast("Data diperbarui dari perangkat lain");
+    }
+  } catch (err) {
+    console.debug("Background sync skip:", err.message);
   }
 }
 
@@ -1405,6 +1480,7 @@ function scheduleSave() {
   saveTimer = setTimeout(flushSave, 700);
 }
 async function flushSave() {
+  saveTimer = null;
   if (isSaving) { saveQueued = true; return; }
   isSaving = true;
   try {
@@ -1510,6 +1586,16 @@ async function cycleAdministrasi(id) {
     });
   }, true);
 }
+
+// Listener auto-sync lintas perangkat
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") autoSyncCheck(true);
+});
+window.addEventListener("focus", () => autoSyncCheck(false));
+window.addEventListener("online", () => autoSyncCheck(true));
+setInterval(() => {
+  if (document.visibilityState === "visible") autoSyncCheck(false);
+}, 25000);
 
 (async function init() {
   if (localStorage.getItem(VERSION_KEY) !== APP_VERSION) {
